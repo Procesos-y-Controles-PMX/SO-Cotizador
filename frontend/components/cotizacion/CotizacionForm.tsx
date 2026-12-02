@@ -1,7 +1,7 @@
 "use client";
 
-import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronUp } from "lucide-react";
+import { type ChangeEvent, type PointerEvent, useEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown, ChevronUp, GripVertical } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { toast } from "sonner";
 import { getCurrentUser } from "@/lib/auth";
@@ -51,6 +51,7 @@ import {
   precioCapturadoFromStored,
   type IvaPct,
 } from "@/lib/cotizacion/calcImportes";
+import { indiceDestino, moverEnLista } from "@/lib/cotizacion/ordenItems";
 import { normalizeTipoPago, toDbTipoPago } from "@/lib/cotizacion/tipoPago";
 import type { CtzCliente, CtzObra, CtzProducto, CtzSucursal } from "@/lib/types/db";
 import type { CotizacionFormInitial } from "@/lib/cotizacion/cotizacionToFormInitial";
@@ -183,6 +184,11 @@ export default function CotizacionForm({
   const [deleteLoading, setDeleteLoading] = useState(false);
   const excelInputRef = useRef<HTMLInputElement>(null);
   const ordenChain = useRef(Promise.resolve());
+  const listaProductosRef = useRef<HTMLDivElement>(null);
+  const productosRef = useRef<ProductoLocal[]>([]);
+  const arrastrandoRef = useRef<string | null>(null);
+  const [arrastrandoId, setArrastrandoId] = useState<string | null>(null);
+  const [destinoArrastre, setDestinoArrastre] = useState<number | null>(null);
   const [importExcelOpen, setImportExcelOpen] = useState(false);
   const [importPreview, setImportPreview] = useState<ExcelImportPreview | null>(null);
   const [excelParsing, setExcelParsing] = useState(false);
@@ -394,6 +400,8 @@ export default function CotizacionForm({
     );
   }
 
+  productosRef.current = productosCotizacion;
+
   function persistOrden(rows: ProductoLocal[]) {
     if (mode !== "edit" || !initial?.id) return;
     const itemIds = rows.map((row) => row.itemId);
@@ -412,15 +420,74 @@ export default function CotizacionForm({
   function moveProducto(tempId: string, direction: -1 | 1) {
     setProductosCotizacion((prev) => {
       const index = prev.findIndex((row) => row.tempId === tempId);
-      const target = index + direction;
-      if (index < 0 || target < 0 || target >= prev.length) return prev;
-      const next = [...prev];
-      const [row] = next.splice(index, 1);
-      next.splice(target, 0, row);
+      const next = moverEnLista(prev, index, index + direction);
+      if (next === prev) return prev;
       persistOrden(next);
       return next;
     });
   }
+
+  function franjasProductos() {
+    const root = listaProductosRef.current;
+    if (!root) return [];
+    return [...root.querySelectorAll<HTMLElement>("[data-producto-id]")].map((row) => {
+      const rect = row.getBoundingClientRect();
+      return { top: rect.top, bottom: rect.bottom };
+    });
+  }
+
+  function iniciarArrastre(event: PointerEvent<HTMLButtonElement>, tempId: string) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    arrastrandoRef.current = tempId;
+    setArrastrandoId(tempId);
+    setDestinoArrastre(productosRef.current.findIndex((row) => row.tempId === tempId));
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+
+  function seguirArrastre(event: PointerEvent<HTMLButtonElement>) {
+    const tempId = arrastrandoRef.current;
+    if (!tempId) return;
+    const from = productosRef.current.findIndex((row) => row.tempId === tempId);
+    if (from < 0) return;
+    setDestinoArrastre(indiceDestino(event.clientY, franjasProductos(), from));
+  }
+
+  function soltarArrastre(event: PointerEvent<HTMLButtonElement>) {
+    const tempId = arrastrandoRef.current;
+    if (!tempId) return;
+    const from = productosRef.current.findIndex((row) => row.tempId === tempId);
+    const to = from < 0 ? from : indiceDestino(event.clientY, franjasProductos(), from);
+    arrastrandoRef.current = null;
+    setArrastrandoId(null);
+    setDestinoArrastre(null);
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    if (from < 0 || to < 0 || from === to) return;
+    setProductosCotizacion((prev) => {
+      const fromNow = prev.findIndex((row) => row.tempId === tempId);
+      const next = moverEnLista(prev, fromNow, to);
+      if (next === prev) return prev;
+      persistOrden(next);
+      return next;
+    });
+  }
+
+  function cancelarArrastre() {
+    arrastrandoRef.current = null;
+    setArrastrandoId(null);
+    setDestinoArrastre(null);
+  }
+
+  useEffect(() => {
+    if (!arrastrandoId) return;
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") cancelarArrastre();
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [arrastrandoId]);
 
   function updateProducto(tempId: string, next: Partial<ProductoLocal>) {
     setProductosCotizacion((prev) =>
@@ -1146,8 +1213,8 @@ export default function CotizacionForm({
             <h3 className="font-semibold text-fg">Productos</h3>
             <p className="mt-1 text-xs text-fg-subtle">
               {mode === "edit"
-                ? "Sube o baja un producto para dejarlo con los de su categoría. El PDF usa ese orden."
-                : "Sube o baja un producto para dejarlo con los de su categoría. El PDF sale en este orden."}
+                ? "Arrastra el producto por el asa, o usa las flechas, para dejarlo con los de su categoría. El PDF usa ese orden."
+                : "Arrastra el producto por el asa, o usa las flechas, para dejarlo con los de su categoría. El PDF sale en este orden."}
               {mode === "edit" && productosCotizacion.some((row) => !row.itemId)
                 ? " Guarda la cotización para incluir los productos nuevos."
                 : ""}
@@ -1215,7 +1282,7 @@ export default function CotizacionForm({
           </div>
         </div>
 
-        <div className="space-y-3">
+        <div ref={listaProductosRef} className="space-y-3">
           <div
             className={`hidden gap-2 px-1 text-xs font-semibold uppercase tracking-wide text-fg-subtle md:grid ${
               productosCotizacion.length > 1
@@ -1236,16 +1303,30 @@ export default function CotizacionForm({
             const umDefault = productoCatalogo?.unidad_medida?.trim() || "";
             const puedeReordenar = productosCotizacion.length > 1;
             const nombreProducto = producto.productoDescripcion || producto.descripcion_registro || "producto";
+            const estaArrastrando = arrastrandoId === producto.tempId;
+            const esDestino = arrastrandoId !== null && destinoArrastre === index && !estaArrastrando;
             return (
             <div
               key={producto.tempId}
+              data-producto-id={producto.tempId}
               className={`grid gap-3 p-3 md:gap-2 ${
                 puedeReordenar ? "md:grid-cols-[2.75rem_repeat(10,minmax(0,1fr))]" : "md:grid-cols-10"
-              } ${PANEL_INSET}`}
+              } ${PANEL_INSET} ${estaArrastrando ? "opacity-60" : ""} ${esDestino ? "ring-2 ring-brand" : ""}`}
             >
               {puedeReordenar ? (
                 <div className="flex items-center gap-2 md:col-span-1 md:flex-col md:items-stretch">
                   <span className="text-xs font-medium text-fg-muted md:sr-only">Orden</span>
+                  <button
+                    type="button"
+                    aria-label={`Arrastrar ${nombreProducto}`}
+                    onPointerDown={(event) => iniciarArrastre(event, producto.tempId)}
+                    onPointerMove={seguirArrastre}
+                    onPointerUp={soltarArrastre}
+                    onPointerCancel={cancelarArrastre}
+                    className={`${BTN_SECONDARY} inline-flex h-8 w-8 cursor-grab touch-none items-center justify-center !px-0 !min-h-0 active:cursor-grabbing`}
+                  >
+                    <GripVertical className="h-4 w-4" aria-hidden />
+                  </button>
                   <button
                     type="button"
                     aria-label={`Subir ${nombreProducto}`}

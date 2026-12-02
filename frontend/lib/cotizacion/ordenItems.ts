@@ -1,3 +1,30 @@
+export type Franja = { top: number; bottom: number };
+
+/** Índice donde cae un arrastre. `from` es la fila que se está moviendo. */
+export function indiceDestino(clientY: number, franjas: Franja[], from: number): number {
+  if (franjas.length === 0) return 0;
+  let to = franjas.length;
+  for (let i = 0; i < franjas.length; i++) {
+    const mid = (franjas[i].top + franjas[i].bottom) / 2;
+    if (clientY < mid) {
+      to = i;
+      break;
+    }
+  }
+  const ajustado = from < to ? to - 1 : to;
+  return Math.max(0, Math.min(ajustado, franjas.length - 1));
+}
+
+export function moverEnLista<T>(items: readonly T[], from: number, to: number): T[] {
+  if (from === to || from < 0 || to < 0 || from >= items.length || to >= items.length) {
+    return items as T[];
+  }
+  const next = items.slice();
+  const [item] = next.splice(from, 1);
+  next.splice(to, 0, item);
+  return next;
+}
+
 type Ordenable = {
   orden?: number | null;
   created_at?: string | null;
