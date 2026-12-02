@@ -1,3 +1,4 @@
+import { sortCotizacionItems } from "../cotizacion/ordenItems";
 import { toDbTipoPago } from "../cotizacion/tipoPago";
 import { PAGE_SIZE, pageRange, type PaginatedResult } from "../pagination";
 import { ilikePattern } from "../search";
@@ -14,6 +15,21 @@ export type ProductoInput = {
   subtotal_item: number;
   total_item: number;
 };
+
+function withSortedItems<T extends CotizacionWithRelations>(row: T): T {
+  return {
+    ...row,
+    ctz_cotizacion_items: sortCotizacionItems(row.ctz_cotizacion_items ?? []),
+  };
+}
+
+function toItemRows(idCotizacion: string, productos: ProductoInput[]) {
+  return productos.map((producto, orden) => ({
+    id_cotizacion: idCotizacion,
+    orden,
+    ...toProductoInput(producto),
+  }));
+}
 
 /** Solo columnas de ctz_cotizacion_items (evita enviar campos UI a PostgREST). */
 export function toProductoInput(producto: ProductoInput): ProductoInput {
@@ -111,7 +127,7 @@ export async function listCotizaciones(
   if (options?.unlimited) {
     const { data, error } = await query;
     if (error) throw error;
-    return (data as CotizacionWithRelations[] | null) ?? [];
+    return ((data as CotizacionWithRelations[] | null) ?? []).map(withSortedItems);
   }
 
   const page = options?.page ?? 1;
@@ -120,7 +136,7 @@ export async function listCotizaciones(
   const { data, count, error } = await query.range(from, to);
   if (error) throw error;
   return {
-    rows: (data as CotizacionWithRelations[] | null) ?? [],
+    rows: ((data as CotizacionWithRelations[] | null) ?? []).map(withSortedItems),
     total: count ?? 0,
   };
 }
@@ -141,7 +157,8 @@ export async function getCotizacionById(id: string): Promise<CotizacionWithRelat
     )
     .eq("id", id)
     .single();
-  return (data as CotizacionWithRelations | null) ?? null;
+  if (!data) return null;
+  return withSortedItems(data as CotizacionWithRelations);
 }
 
 export type CreateCotizacionError =
@@ -203,12 +220,9 @@ export async function createCotizacion(payload: {
     return mapCotizacionInsertError(insertHeaderError ?? { message: "Sin id" });
   }
 
-  const { error: insertProductosError } = await supabase.from("ctz_cotizacion_items").insert(
-    payload.productos.map((producto) => ({
-      id_cotizacion: inserted.id,
-      ...toProductoInput(producto),
-    }))
-  );
+  const { error: insertProductosError } = await supabase
+    .from("ctz_cotizacion_items")
+    .insert(toItemRows(inserted.id, payload.productos));
 
   if (insertProductosError) {
     await supabase.from("ctz_cotizaciones").delete().eq("id", inserted.id);
@@ -221,26 +235,46 @@ export async function createCotizacion(payload: {
   };
 }
 
+export type UpdateCotizacionResult = { ok: true; itemIds: string[] } | { ok: false };
+
 export async function updateCotizacion(
   id: string,
   payload: Partial<CtzCotizacion>,
   productos: ProductoInput[]
-): Promise<boolean> {
-  if (!supabase) return false;
+): Promise<UpdateCotizacionResult> {
+  if (!supabase) return { ok: false };
   const headerPayload = normalizeCotizacionTipoPago(payload);
   const { error: headerError } = await supabase.from("ctz_cotizaciones").update(headerPayload).eq("id", id);
-  if (headerError) return false;
+  if (headerError) return { ok: false };
 
   const { error: deleteError } = await supabase.from("ctz_cotizacion_items").delete().eq("id_cotizacion", id);
-  if (deleteError) return false;
+  if (deleteError) return { ok: false };
 
-  const { error: insertProductosError } = await supabase.from("ctz_cotizacion_items").insert(
-    productos.map((producto) => ({
-      id_cotizacion: id,
-      ...toProductoInput(producto),
-    }))
+  const { data: inserted, error: insertProductosError } = await supabase
+    .from("ctz_cotizacion_items")
+    .insert(toItemRows(id, productos))
+    .select("id, orden");
+  if (insertProductosError || !inserted) return { ok: false };
+
+  const itemIds = [...inserted]
+    .sort((a, b) => a.orden - b.orden)
+    .map((row) => row.id);
+  return { ok: true, itemIds };
+}
+
+/** Reescribe solo la posición. No toca cantidades ni precios. */
+export async function updateOrdenCotizacionItems(idCotizacion: string, itemIds: string[]): Promise<boolean> {
+  if (!supabase || itemIds.length === 0) return false;
+  const results = await Promise.all(
+    itemIds.map((itemId, orden) =>
+      supabase!
+        .from("ctz_cotizacion_items")
+        .update({ orden })
+        .eq("id", itemId)
+        .eq("id_cotizacion", idCotizacion)
+    )
   );
-  return !insertProductosError;
+  return results.every((result) => !result.error);
 }
 
 export async function deleteCotizacion(id: string): Promise<boolean> {

@@ -14,7 +14,7 @@ export type CotizacionFormInitial = {
   iva_porcentaje?: number;
   terminos_adicionales?: string | null;
   direccion_sucursal?: string | null;
-  productos: ProductoInput[];
+  productos: (ProductoInput & { id?: string })[];
 };
 
 export function cotizacionToFormInitial(
@@ -34,6 +34,7 @@ export function cotizacionToFormInitial(
     terminos_adicionales: data.terminos_adicionales,
     direccion_sucursal: data.direccion_sucursal,
     productos: data.ctz_cotizacion_items.map((row) => ({
+      ...(options?.includeId === false ? {} : { id: row.id }),
       id_producto: row.id_producto,
       descripcion_registro: row.descripcion_registro,
       cantidad: row.cantidad,

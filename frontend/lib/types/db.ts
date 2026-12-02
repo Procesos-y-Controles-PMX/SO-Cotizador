@@ -92,6 +92,8 @@ export type CtzCotizacionItem = {
   iva_porcentaje: number;
   subtotal_item: number;
   total_item: number;
+  /** Posición en el PDF. 0 es la primera partida. */
+  orden: number;
   created_at: string;
 };
 

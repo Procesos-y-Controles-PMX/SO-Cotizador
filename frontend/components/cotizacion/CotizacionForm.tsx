@@ -1,6 +1,7 @@
 "use client";
 
 import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown, ChevronUp } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { toast } from "sonner";
 import { getCurrentUser } from "@/lib/auth";
@@ -38,6 +39,7 @@ import {
   createCotizacion,
   toProductoInput,
   updateCotizacion,
+  updateOrdenCotizacionItems,
   type CreateCotizacionError,
   type ProductoInput,
 } from "@/lib/queries/cotizaciones";
@@ -72,6 +74,8 @@ type Props = {
 
 type ProductoLocal = ProductoInput & {
   tempId: string;
+  /** Id de la partida ya guardada. Sin esto el orden solo se fija al guardar. */
+  itemId?: string;
   productoSku: string;
   productoDescripcion: string;
   /** Valor del input; no cambia al alternar «Precios con IVA incluido». */
@@ -178,6 +182,7 @@ export default function CotizacionForm({
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deleteLoading, setDeleteLoading] = useState(false);
   const excelInputRef = useRef<HTMLInputElement>(null);
+  const ordenChain = useRef(Promise.resolve());
   const [importExcelOpen, setImportExcelOpen] = useState(false);
   const [importPreview, setImportPreview] = useState<ExcelImportPreview | null>(null);
   const [excelParsing, setExcelParsing] = useState(false);
@@ -193,9 +198,11 @@ export default function CotizacionForm({
       return initial.productos.map((producto, index) => {
         const precioCapturado = precioCapturadoFromStored(producto, incluyenIva);
         const amounts = calcLineAmounts(producto.cantidad, precioCapturado, iva0, incluyenIva);
+        const { id: itemId, ...partida } = producto;
         return {
-          ...producto,
+          ...partida,
           tempId: `temp-${index}`,
+          itemId,
           iva_porcentaje: iva0,
           precioCapturado,
           ...amounts,
@@ -385,6 +392,34 @@ export default function CotizacionForm({
         return { ...producto, cantidad: qty, precioCapturado, iva_porcentaje: ivaCotizacion, ...amounts };
       })
     );
+  }
+
+  function persistOrden(rows: ProductoLocal[]) {
+    if (mode !== "edit" || !initial?.id) return;
+    const itemIds = rows.map((row) => row.itemId);
+    if (itemIds.some((id) => !id)) return;
+    const cotizacionId = initial.id;
+    ordenChain.current = ordenChain.current
+      .then(async () => {
+        const ok = await updateOrdenCotizacionItems(cotizacionId, itemIds as string[]);
+        if (!ok) toast.error("No se pudo guardar el orden de los productos.");
+      })
+      .catch(() => {
+        toast.error("No se pudo guardar el orden de los productos.");
+      });
+  }
+
+  function moveProducto(tempId: string, direction: -1 | 1) {
+    setProductosCotizacion((prev) => {
+      const index = prev.findIndex((row) => row.tempId === tempId);
+      const target = index + direction;
+      if (index < 0 || target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      const [row] = next.splice(index, 1);
+      next.splice(target, 0, row);
+      persistOrden(next);
+      return next;
+    });
   }
 
   function updateProducto(tempId: string, next: Partial<ProductoLocal>) {
@@ -860,7 +895,7 @@ export default function CotizacionForm({
 
     const productosListos = productosParaGuardar
       .filter((producto) => producto.id_producto && producto.cantidad > 0)
-      .map(({ tempId, productoSku, productoDescripcion, precioCapturado: _pc, ...producto }) => {
+      .map(({ tempId, itemId: _itemId, productoSku, productoDescripcion, precioCapturado: _pc, ...producto }) => {
         const selectedProduct = productos.find((product) => product.id === producto.id_producto);
         return toProductoInput({
           ...producto,
@@ -944,7 +979,7 @@ export default function CotizacionForm({
     const cotizacionId = initial.id;
     const obraPayload = resolveObraPayload();
     const terminosSnapshot = terminosDraft.trim() || null;
-    const ok = await updateCotizacion(
+    const result = await updateCotizacion(
       cotizacionId,
       {
         id_sucursal: idSucursal,
@@ -964,7 +999,14 @@ export default function CotizacionForm({
       productosPayload
     );
     setLoading(false);
-    if (!ok) return toast.error("No fue posible actualizar.");
+    if (!result.ok) return toast.error("No fue posible actualizar.");
+    const savedTempIds = productosParaGuardar
+      .filter((producto) => producto.id_producto && producto.cantidad > 0)
+      .map((producto) => producto.tempId);
+    if (result.itemIds.length === savedTempIds.length) {
+      const idByTemp = new Map(savedTempIds.map((tempId, index) => [tempId, result.itemIds[index]]));
+      setProductosCotizacion((prev) => prev.map((row) => ({ ...row, itemId: idByTemp.get(row.tempId) })));
+    }
     toast.success("Cotización actualizada.");
     onSaved(cotizacionId);
   }
@@ -1100,7 +1142,17 @@ export default function CotizacionForm({
 
       <div className={`p-4 ${PANEL_CARD}`}>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-y-2">
-          <h3 className="font-semibold text-fg">Productos</h3>
+          <div>
+            <h3 className="font-semibold text-fg">Productos</h3>
+            <p className="mt-1 text-xs text-fg-subtle">
+              {mode === "edit"
+                ? "Sube o baja un producto para dejarlo con los de su categoría. El PDF usa ese orden."
+                : "Sube o baja un producto para dejarlo con los de su categoría. El PDF sale en este orden."}
+              {mode === "edit" && productosCotizacion.some((row) => !row.itemId)
+                ? " Guarda la cotización para incluir los productos nuevos."
+                : ""}
+            </p>
+          </div>
           <div className="flex flex-wrap items-center gap-3">
             <div className="flex items-center gap-2">
               <span className="text-sm font-medium text-fg-strong">
@@ -1164,7 +1216,14 @@ export default function CotizacionForm({
         </div>
 
         <div className="space-y-3">
-          <div className="hidden gap-2 px-1 text-xs font-semibold uppercase tracking-wide text-fg-subtle md:grid md:grid-cols-10">
+          <div
+            className={`hidden gap-2 px-1 text-xs font-semibold uppercase tracking-wide text-fg-subtle md:grid ${
+              productosCotizacion.length > 1
+                ? "md:grid-cols-[2.75rem_repeat(10,minmax(0,1fr))]"
+                : "md:grid-cols-10"
+            }`}
+          >
+            {productosCotizacion.length > 1 ? <p className="md:col-span-1">Orden</p> : null}
             <p className="md:col-span-2">SKU</p>
             <p className="md:col-span-2">Descripción</p>
             <p className="md:col-span-1">U.M.</p>
@@ -1175,10 +1234,37 @@ export default function CotizacionForm({
           {productosCotizacion.map((producto, index) => {
             const productoCatalogo = productos.find((p) => p.id === producto.id_producto);
             const umDefault = productoCatalogo?.unidad_medida?.trim() || "";
+            const puedeReordenar = productosCotizacion.length > 1;
+            const nombreProducto = producto.productoDescripcion || producto.descripcion_registro || "producto";
             return (
-            <div key={producto.tempId} className={`grid gap-3 p-3 md:grid-cols-10 md:gap-2 ${PANEL_INSET}`}>
-              {productosCotizacion.length > 1 ? (
-                <p className="text-xs font-semibold text-fg-subtle md:col-span-10 md:hidden">Producto {index + 1}</p>
+            <div
+              key={producto.tempId}
+              className={`grid gap-3 p-3 md:gap-2 ${
+                puedeReordenar ? "md:grid-cols-[2.75rem_repeat(10,minmax(0,1fr))]" : "md:grid-cols-10"
+              } ${PANEL_INSET}`}
+            >
+              {puedeReordenar ? (
+                <div className="flex items-center gap-2 md:col-span-1 md:flex-col md:items-stretch">
+                  <span className="text-xs font-medium text-fg-muted md:sr-only">Orden</span>
+                  <button
+                    type="button"
+                    aria-label={`Subir ${nombreProducto}`}
+                    disabled={index === 0}
+                    onClick={() => moveProducto(producto.tempId, -1)}
+                    className={`${BTN_SECONDARY} inline-flex !min-h-0 h-8 w-8 items-center justify-center !px-0 disabled:cursor-not-allowed disabled:opacity-40`}
+                  >
+                    <ChevronUp className="h-4 w-4" aria-hidden />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Bajar ${nombreProducto}`}
+                    disabled={index === productosCotizacion.length - 1}
+                    onClick={() => moveProducto(producto.tempId, 1)}
+                    className={`${BTN_SECONDARY} inline-flex !min-h-0 h-8 w-8 items-center justify-center !px-0 disabled:cursor-not-allowed disabled:opacity-40`}
+                  >
+                    <ChevronDown className="h-4 w-4" aria-hidden />
+                  </button>
+                </div>
               ) : null}
               <CotizacionProductoPickers
                 productoId={producto.id_producto}
